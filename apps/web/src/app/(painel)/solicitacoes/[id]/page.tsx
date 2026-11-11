@@ -761,7 +761,7 @@ function EditRequestModal({ open, onClose, r, users, onSave }: { open: boolean; 
                 responsibleUserId: f.responsibleUserId || null,
                 deadline: f.deadline || null,
                 message: f.message || null,
-                ...(r.link_generated_at ? { linkExpiresAt: f.linkExpiresAt ? new Date(`${f.linkExpiresAt}T23:59:59-03:00`).toISOString() : null } : {}),
+                ...(r.link_generated_at && f.linkExpiresAt ? { linkExpiresAt: new Date(`${f.linkExpiresAt}T23:59:59-03:00`).toISOString() } : {}),
               })
             }
           >
@@ -799,8 +799,15 @@ function EditRequestModal({ open, onClose, r, users, onSave }: { open: boolean; 
           <Input type="date" value={f.deadline} onChange={(e) => setF({ ...f, deadline: e.target.value })} />
         </Field>
         {r.link_generated_at && (
-          <Field label="Link expira em" hint="Vazio = sem expiração">
-            <Input type="date" value={f.linkExpiresAt} onChange={(e) => setF({ ...f, linkExpiresAt: e.target.value })} />
+          <Field label="Link expira em" required hint="Obrigatório. Depois desta data o link para de funcionar (máx. 90 dias).">
+            <Input
+              type="date"
+              required
+              min={new Date(Date.now() + 86400000).toLocaleDateString('sv-SE')}
+              max={new Date(Date.now() + 90 * 86400000).toLocaleDateString('sv-SE')}
+              value={f.linkExpiresAt}
+              onChange={(e) => setF({ ...f, linkExpiresAt: e.target.value })}
+            />
           </Field>
         )}
         <div className="sm:col-span-2">

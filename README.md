@@ -295,6 +295,8 @@ Criados pelo seed **somente a partir dos materiais fornecidos**:
 
 ## 8. Segurança e LGPD
 
+> Lista completa de rotas com o acesso exigido, regras do link e roteiro de testes: [`docs/SEGURANCA.md`](docs/SEGURANCA.md).
+
 - **Autenticação** com sessão JWT (HS256) em cookie `httpOnly`, `SameSite=Lax`, `Secure` em produção;
   usuário recarregado do banco a cada requisição (desativação imediata). Login com limite de tentativas.
 - **Autorização por papel** (RBAC em `roles.permissions`): Administrador (`*`), RH, Conferente.

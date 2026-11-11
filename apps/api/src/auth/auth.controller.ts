@@ -1,9 +1,9 @@
-import { Body, Controller, Get, HttpCode, Inject, Post, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { ENV, Env } from '../config/env';
-import { CurrentUser, parse, Public, SessionUser } from '../common/http';
+import { clientIp, CurrentUser, parse, Public, SessionUser } from '../common/http';
 import { AuthService } from './auth.service';
 import { SESSION_COOKIE } from './auth.guard';
 
@@ -20,9 +20,9 @@ export class AuthController {
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post('login')
   @HttpCode(200)
-  async login(@Body() body: unknown, @Res({ passthrough: true }) res: Response) {
+  async login(@Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const { email, password } = parse(loginSchema, body);
-    const user = await this.auth.validate(email, password);
+    const user = await this.auth.validate(email, password, clientIp(req));
     res.cookie(SESSION_COOKIE, this.auth.sign(user), {
       httpOnly: true,
       secure: this.env.COOKIE_SECURE,

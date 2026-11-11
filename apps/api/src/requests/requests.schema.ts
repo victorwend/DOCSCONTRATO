@@ -90,7 +90,12 @@ export const updateRequestSchema = z.object({
   responsibleUserId: z.string().uuid().nullish(),
   deadline: date.optional(),
   message: optText(10000).optional(),
-  linkExpiresAt: z.string().datetime({ offset: true }).nullish(),
+  // o link nunca fica sem validade: só é possível trocar a data, e ela precisa ser futura
+  linkExpiresAt: z
+    .string({ invalid_type_error: 'Informe a data de expiração do link' })
+    .datetime({ offset: true })
+    .refine((v) => new Date(v).getTime() > Date.now(), 'A expiração do link precisa ser uma data futura')
+    .optional(),
 });
 
 export const listQuerySchema = z.object({

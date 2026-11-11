@@ -36,7 +36,7 @@ class HealthController {
   @Get()
   async health() {
     await this.db.one('select 1 as ok');
-    return { ok: true, storage: this.env.STORAGE_DRIVER, auth: this.env.AUTH_PROVIDER, email: this.env.EMAIL_DRIVER };
+    return { ok: true };
   }
 }
 

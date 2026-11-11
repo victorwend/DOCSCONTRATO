@@ -34,7 +34,13 @@ const schema = z
 
     MAX_UPLOAD_MB: z.coerce.number().min(1).max(100).default(20),
     MAX_FILES_PER_UPLOAD: z.coerce.number().int().min(1).max(50).default(10),
-    LINK_DEFAULT_EXPIRATION_DAYS: z.coerce.number().int().min(1).max(365).default(30),
+    LINK_DEFAULT_EXPIRATION_DAYS: z.coerce.number().int().min(1).max(365).default(14),
+    LINK_MAX_EXPIRATION_DAYS: z.coerce.number().int().min(1).max(365).default(90),
+    // limite de tentativas de login (por e-mail e por IP)
+    LOGIN_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(50).default(5),
+    LOGIN_WINDOW_MINUTES: z.coerce.number().int().min(1).max(1440).default(15),
+    // segredo compartilhado entre o site (proxy /api) e a API para repassar o IP real do usuário
+    PROXY_SHARED_SECRET: z.string().min(32).optional().or(z.literal('').transform(() => undefined)),
     SIGNED_URL_TTL_SECONDS: z.coerce.number().int().min(30).max(3600).default(300),
     RETENTION_DAYS: z.coerce.number().int().min(0).default(0),
     RETENTION_AUTO_PURGE: bool(false),

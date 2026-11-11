@@ -16,12 +16,28 @@ const HOP_BY_HOP = ['connection', 'keep-alive', 'transfer-encoding', 'te', 'trai
 const STRIP_RESPONSE = [...HOP_BY_HOP, 'content-encoding', 'content-length'];
 const STRIP_REQUEST = [...HOP_BY_HOP, 'host', 'accept-encoding', 'content-length'];
 
+/** IP do usuário como a Vercel informa (o cabeçalho é definido pela própria Vercel, não pelo navegador). */
+function clientIpFrom(request: Request): string | null {
+  const real = request.headers.get('x-real-ip') ?? request.headers.get('x-vercel-forwarded-for') ?? request.headers.get('x-forwarded-for');
+  const ip = real?.split(',')[0]?.trim();
+  return ip && /^[0-9a-f.:]{3,45}$/i.test(ip) ? ip : null;
+}
+
 async function proxy(request: Request): Promise<Response> {
   const incomingUrl = new URL(request.url);
   const targetUrl = `${getApiBaseUrl()}${incomingUrl.pathname}${incomingUrl.search}`;
 
   const headers = new Headers(request.headers);
   for (const h of STRIP_REQUEST) headers.delete(h);
+  // nunca aceitar estes cabeçalhos vindos do navegador (evita forjar o IP)
+  headers.delete('x-pd-client-ip');
+  headers.delete('x-pd-proxy-secret');
+  const ip = clientIpFrom(request);
+  const secret = process.env.PROXY_SHARED_SECRET;
+  if (ip && secret) {
+    headers.set('x-pd-client-ip', ip);
+    headers.set('x-pd-proxy-secret', secret);
+  }
 
   let response: Response;
   try {

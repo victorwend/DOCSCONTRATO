@@ -34,8 +34,9 @@ import { FinalPdfService } from '../src/pdf/final-pdf.service';
 import { PortalService } from '../src/portal/portal.service';
 import { JobsService } from '../src/jobs/jobs.service';
 import { AuthService } from '../src/auth/auth.service';
+import { AuthGuard } from '../src/auth/auth.guard';
 import { LocalStorageDriver, verifyFileUrl } from '../src/storage/storage';
-import { createRequestSchema } from '../src/requests/requests.schema';
+import { createRequestSchema, updateRequestSchema } from '../src/requests/requests.schema';
 import { modelSchema } from '../src/models/models.schema';
 
 const env = loadEnv();
@@ -430,4 +431,95 @@ test('expiração de link', async () => {
   await requests.update(created.id, { linkExpiresAt: new Date(Date.now() + 86400_000).toISOString() }, actor);
   assert.equal((await requests.getRow(created.id)).status, 'AGUARDANDO_DOCUMENTOS');
   await portal.view(tokenOf(created.link!), applicant);
+});
+
+test('segurança: link sempre com validade (14 dias), sem "nunca expira", vencido recusa tudo', async () => {
+  const model = await modelBySlug('contrato-carreteiro');
+  const created = await requests.create(createRequestSchema.parse({ modelId: model.id, applicant: { name: 'Validade Teste' }, items: await itemsFor(model.id) }), actor);
+  const row = await requests.getRow(created.id);
+  const days = (new Date(row.link_expires_at!).getTime() - Date.now()) / 86400_000;
+  assert.ok(days > 13.9 && days < 14.1, `validade padrão de 14 dias (veio ${days.toFixed(2)})`);
+  // não aceita remover a validade nem data passada
+  assert.throws(() => updateRequestSchema.parse({ linkExpiresAt: null }));
+  assert.throws(() => updateRequestSchema.parse({ linkExpiresAt: new Date(Date.now() - 60_000).toISOString() }));
+  await assert.rejects(requests.update(created.id, { linkExpiresAt: new Date(Date.now() + 200 * 86400_000).toISOString() }, actor), /no máximo 90 dias/);
+  await assert.rejects(db.exec('update requests set link_expires_at = null where id = $1', [created.id]), /requests_link_expiry_required/);
+  // vencido: leitura, envio, exclusão e alteração recusados
+  const token = tokenOf(created.link!);
+  await db.exec("update requests set link_expires_at = now() - interval '1 minute' where id = $1", [created.id]);
+  await assert.rejects(portal.view(token, applicant), /expirou/);
+  await assert.rejects(portal.resolve(token, true), /expirou/);
+  assert.equal((await requests.getRow(created.id)).status, 'EXPIRADO');
+  // novo link: invalida o anterior e ganha validade nova
+  const { link } = await requests.generateLink(created.id, actor, true);
+  await assert.rejects(portal.view(token, applicant), /inválido/);
+  await portal.view(tokenOf(link), applicant);
+  const fresh = (new Date((await requests.getRow(created.id)).link_expires_at!).getTime() - Date.now()) / 86400_000;
+  assert.ok(fresh > 13.9, 'link regenerado recebe validade nova');
+});
+
+test('segurança: depois de "Finalizar envio" só aceita reenviar reprovados/pendentes', async () => {
+  const model = await modelBySlug('locacao-equipamentos');
+  const created = await requests.create(
+    createRequestSchema.parse({ modelId: model.id, applicant: { name: 'Envio Final' }, items: await itemsFor(model.id), answers: { tipo_pessoa: 'PF', equipamento: 'Gerador' } }),
+    actor,
+  );
+  const token = tokenOf(created.link!);
+  const v = await portal.view(token, applicant);
+  for (const d of v.documents) {
+    await files.uploadToDocument(created.id, d.id, [file(await jpeg(), `${d.name}.jpg`, 'image/jpeg')], d.bothSides ? ['FRONT'] : [], applicant, { byApplicant: true });
+  }
+  assert.equal((await portal.submit(token, applicant)).ok, true);
+  const r = await portal.resolve(token, true);
+  const first = v.documents[0];
+  await assert.rejects(portal.assertDocWritable(r, first.id), /já finalizou o envio/);
+  assert.throws(() => portal.assertAnswersWritable(r), /já finalizou o envio/);
+  const after = await portal.view(token, applicant);
+  assert.equal(after.documents[0].canEdit, false);
+  assert.equal(after.questionsLocked, true);
+  // reprovado volta a aceitar
+  await review.reject(created.id, first.id, 'ILEGIVEL', null, false, actor);
+  await portal.assertDocWritable(await portal.resolve(token, true), first.id);
+  assert.equal((await portal.view(token, applicant)).documents[0].canEdit, true);
+  // cancelado / finalizado: nada de envio
+  await requests.cancel(created.id, 'teste', actor);
+  await assert.rejects(portal.resolve(token, true), /cancelada/);
+});
+
+test('segurança: login com no máximo 5 erros por e-mail e por IP (15 min), mensagem neutra', async () => {
+  await db.exec('delete from login_attempts');
+  const pass = process.env.ADMIN_PASSWORD ?? 'Pavidez2026';
+  for (let i = 0; i < 5; i++) await assert.rejects(auth.validate('admin@pavidez.com.br', 'errada', '203.0.113.7'), /E-mail ou senha inválidos/);
+  // 6ª tentativa bloqueada mesmo com a senha certa
+  await assert.rejects(auth.validate('admin@pavidez.com.br', pass, '198.51.100.1'), (e: any) => e.getStatus?.() === 429 && /Muitas tentativas/.test(e.message));
+  // e-mail inexistente recebe exatamente o mesmo tratamento
+  for (let i = 0; i < 5; i++) await assert.rejects(auth.validate('ninguem@pavidez.com.br', 'x', '198.51.100.9'), /E-mail ou senha inválidos/);
+  await assert.rejects(auth.validate('ninguem@pavidez.com.br', 'x', '198.51.100.10'), (e: any) => e.getStatus?.() === 429);
+  // por IP: o IP que errou 5 vezes fica bloqueado para qualquer e-mail
+  await assert.rejects(auth.validate('outro@pavidez.com.br', 'x', '203.0.113.7'), (e: any) => e.getStatus?.() === 429);
+  // passada a janela, volta a funcionar
+  await db.exec("update login_attempts set created_at = now() - interval '16 minutes'");
+  const u = await auth.validate('admin@pavidez.com.br', pass, '203.0.113.7');
+  assert.equal(u.role, 'ADMIN');
+});
+
+test('segurança: trocar a senha encerra sessões antigas', async () => {
+  const admin = await db.one<{ id: string; email: string }>("select id, email::text as email from users where email = 'admin@pavidez.com.br'");
+  await auth.setPassword(admin.id, admin.email, process.env.ADMIN_PASSWORD ?? 'Pavidez2026');
+  const row = await db.one<{ password_changed_at: Date | null }>('select password_changed_at from users where id = $1', [admin.id]);
+  assert.ok(row.password_changed_at, 'password_changed_at registrado');
+  // sessão emitida ANTES da troca passa a ser recusada; uma nova sessão funciona
+  const guard = new AuthGuard({ getAllAndOverride: () => undefined } as any, db, env);
+  const ctxWith = (token: string) => ({
+    getHandler: () => null, getClass: () => null,
+    switchToHttp: () => ({ getRequest: () => ({ cookies: { pd_session: token }, headers: {} }) }),
+  }) as any;
+  const u = await auth.validate('admin@pavidez.com.br', process.env.ADMIN_PASSWORD ?? 'Pavidez2026');
+  const oldToken = auth.sign(u);
+  assert.equal(await guard.canActivate(ctxWith(oldToken)), true);
+  await new Promise((r) => setTimeout(r, 1100));
+  await auth.setPassword(admin.id, admin.email, process.env.ADMIN_PASSWORD ?? 'Pavidez2026');
+  await assert.rejects(guard.canActivate(ctxWith(oldToken)), /senha foi alterada/);
+  await new Promise((r) => setTimeout(r, 1100));
+  assert.equal(await guard.canActivate(ctxWith(auth.sign(u))), true);
 });

@@ -27,15 +27,34 @@ export class PortalService {
     const r = await this.db.maybe<RequestRow>('select * from requests where token_hash = $1', [hashToken(token)]);
     if (!r) throw new NotFoundException('Link inválido ou substituído por um novo link.');
     if (r.status === 'CANCELADO') throw new GoneException('Esta solicitação foi cancelada.');
-    if (!r.link_active && r.status !== 'FINALIZADO') throw new ForbiddenException('Este link está desativado. Fale com a Pavidez Engenharia.');
-    if (r.link_expires_at && new Date(r.link_expires_at).getTime() < Date.now() && !['APROVADO', 'FINALIZADO'].includes(r.status)) {
-      if (r.status !== 'EXPIRADO') await this.requests.recalc(r.id, { type: 'SYSTEM' });
-      throw new GoneException('O prazo deste link expirou. Fale com a Pavidez Engenharia para receber um novo prazo.');
+    // link vencido não serve para nada: nem leitura, nem envio, nem exclusão, nem alteração
+    if (!r.link_expires_at || new Date(r.link_expires_at).getTime() < Date.now()) {
+      if (LINK_OPEN_STATUSES.includes(r.status)) await this.requests.recalc(r.id, { type: 'SYSTEM' });
+      throw new GoneException('Este link expirou. Fale com a Pavidez Engenharia para receber um novo link.');
     }
+    if (!r.link_active && r.status !== 'FINALIZADO') throw new ForbiddenException('Este link está desativado. Fale com a Pavidez Engenharia.');
     if (forWrite && !LINK_OPEN_STATUSES.includes(r.status)) {
       throw new ForbiddenException('Esta documentação já foi conferida e não aceita novos envios.');
     }
     return r;
+  }
+
+  /**
+   * Depois que o solicitante toca em "Finalizar envio", o link para de aceitar mudanças no que já
+   * foi entregue. Continua aceitando apenas documentos REPROVADOS (reenvio) e documentos PENDENTES
+   * (ex.: incluídos pelo RH depois do envio).
+   */
+  async assertDocWritable(r: RequestRow, docId: string): Promise<void> {
+    if (!r.submitted_at) return;
+    const d = await this.db.maybe<{ status: string }>('select status from request_documents where id = $1 and request_id = $2', [docId, r.id]);
+    if (!d) throw new NotFoundException('Documento não encontrado');
+    if (d.status !== 'REJEITADO' && d.status !== 'PENDENTE') {
+      throw new ForbiddenException('Você já finalizou o envio. Só é possível reenviar documentos reprovados.');
+    }
+  }
+
+  assertAnswersWritable(r: RequestRow): void {
+    if (r.submitted_at) throw new ForbiddenException('Você já finalizou o envio. Para corrigir uma informação, fale com a Pavidez Engenharia.');
   }
 
   async view(token: string, actor: Actor) {
@@ -69,6 +88,7 @@ export class PortalService {
       code: r.code,
       status: r.status,
       accepting,
+      questionsLocked: !accepting || !!r.submitted_at,
       submittedAt: r.submitted_at,
       deadline: r.deadline,
       submissionMode: r.submission_mode,
@@ -98,6 +118,7 @@ export class PortalService {
         accept: d.accept,
         isCombined: d.is_combined,
         awaitingAnswer: d.awaiting_answer && !d.is_applicable,
+        canEdit: accepting && (!r.submitted_at || d.status === 'REJEITADO' || d.status === 'PENDENTE'),
         status: d.status,
         naRequested: d.na_requested,
         applicantNote: d.applicant_note,

@@ -40,6 +40,7 @@ export class PortalController {
   ) {
     assertUuid(docId);
     const r = await this.portal.resolve(token, true);
+    await this.portal.assertDocWritable(r, docId);
     const note = typeof body?.note === 'string' ? body.note.slice(0, 1000) : null;
     return this.files.uploadToDocument(r.id, docId, files ?? [], parseSides(body?.sides), applicantActor(req, r.applicant_name), {
       byApplicant: true,
@@ -52,6 +53,7 @@ export class PortalController {
     assertUuid(docId);
     assertUuid(fileId);
     const r = await this.portal.resolve(token, true);
+    await this.portal.assertDocWritable(r, docId);
     await this.files.detachFile(r.id, docId, fileId, applicantActor(req, r.applicant_name), true);
     return { ok: true };
   }
@@ -61,6 +63,7 @@ export class PortalController {
   async text(@Param('token') token: string, @Param('docId') docId: string, @Body() body: unknown, @Req() req: Request) {
     assertUuid(docId);
     const r = await this.portal.resolve(token, true);
+    await this.portal.assertDocWritable(r, docId);
     const { value } = parse(z.object({ value: z.string().max(2000) }), body);
     await this.review.submitText(r.id, docId, value, applicantActor(req, r.applicant_name), true);
     return { ok: true };
@@ -71,6 +74,7 @@ export class PortalController {
   async notApplicable(@Param('token') token: string, @Param('docId') docId: string, @Body() body: unknown, @Req() req: Request) {
     assertUuid(docId);
     const r = await this.portal.resolve(token, true);
+    await this.portal.assertDocWritable(r, docId);
     const { justification } = parse(z.object({ justification: z.string().max(1000) }), body);
     await this.review.requestNotApplicable(r.id, docId, justification, applicantActor(req, r.applicant_name));
     return { ok: true };
@@ -79,6 +83,7 @@ export class PortalController {
   @Put('answers')
   async answers(@Param('token') token: string, @Body() body: unknown, @Req() req: Request) {
     const r = await this.portal.resolve(token, true);
+    this.portal.assertAnswersWritable(r);
     const { answers } = parse(z.object({ answers: z.record(z.unknown()) }), body);
     await this.requests.setAnswers(r.id, answers, 'APPLICANT', applicantActor(req, r.applicant_name));
     return { ok: true };

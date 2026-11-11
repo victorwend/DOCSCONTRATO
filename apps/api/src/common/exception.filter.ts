@@ -19,7 +19,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
         message = `Arquivo maior que o limite de ${process.env.MAX_UPLOAD_MB ?? 20} MB.`;
       }
       if (/Too many files|Unexpected field/i.test(String(message))) message = 'Quantidade de arquivos acima do permitido.';
-      if (status === HttpStatus.TOO_MANY_REQUESTS) message = 'Muitas tentativas. Aguarde um minuto e tente novamente.';
+      if (status === HttpStatus.TOO_MANY_REQUESTS && /throttler|too many requests/i.test(String(message))) {
+        message = 'Muitas tentativas. Aguarde um minuto e tente novamente.';
+      }
       res.status(status).json({ statusCode: status, message, ...(typeof body === 'object' && (body as any).issues ? { issues: (body as any).issues } : {}) });
       return;
     }

@@ -29,19 +29,25 @@ export class AuthGuard implements CanActivate {
     if (!token) throw new UnauthorizedException('Faça login para continuar.');
 
     let sub: string;
+    let issuedAt = 0;
     try {
       const payload = jwt.verify(token, this.env.JWT_SECRET, { algorithms: ['HS256'], issuer: 'pavidez-docs' }) as jwt.JwtPayload;
       sub = String(payload.sub);
+      issuedAt = Number(payload.iat ?? 0);
     } catch {
       throw new UnauthorizedException('Sessão expirada. Faça login novamente.');
     }
 
-    const user = await this.db.maybe<SessionUser & { active: boolean }>(
-      `select u.id, u.name, u.email::text as email, r.code as role, r.permissions, u.active
+    const user = await this.db.maybe<SessionUser & { active: boolean; password_changed_at: Date | null }>(
+      `select u.id, u.name, u.email::text as email, r.code as role, r.permissions, u.active, u.password_changed_at
          from users u join roles r on r.id = u.role_id where u.id = $1`,
       [sub],
     );
     if (!user || !user.active) throw new UnauthorizedException('Usuário inativo.');
+    // sessão aberta antes da última troca de senha não vale mais
+    if (user.password_changed_at && issuedAt < Math.floor(new Date(user.password_changed_at).getTime() / 1000)) {
+      throw new UnauthorizedException('Sua senha foi alterada. Faça login novamente.');
+    }
     req.user = { id: user.id, name: user.name, email: user.email, role: user.role, permissions: user.permissions };
 
     const needed = this.reflector.getAllAndOverride<string[]>(PERMISSIONS, targets);

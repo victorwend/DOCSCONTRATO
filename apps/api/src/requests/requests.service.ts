@@ -460,10 +460,9 @@ export class RequestsService {
     const r = await this.db.one<{ deadline: string | null }>('select deadline from requests where id = $1', [requestId], c);
     const expires = defaultExpiry(r.deadline, this.env.LINK_DEFAULT_EXPIRATION_DAYS);
     await this.db.exec(
-      `update requests set token_hash=$2, token_encrypted=$3, link_active=true, link_generated_at=now(),
-              link_expires_at = coalesce(case when $5 then link_expires_at end, $4)
+      `update requests set token_hash=$2, token_encrypted=$3, link_active=true, link_generated_at=now(), link_expires_at=$4
         where id=$1`,
-      [requestId, hashToken(token), encryptToken(token, this.env.TOKEN_ENCRYPTION_KEY), expires, regenerate],
+      [requestId, hashToken(token), encryptToken(token, this.env.TOKEN_ENCRYPTION_KEY), expires],
       c,
     );
     await this.audit.log(actor, regenerate ? 'LINK_REGENERATED' : 'LINK_GENERATED', { requestId, details: { expiresAt: expires } }, c);
@@ -656,6 +655,13 @@ export class RequestsService {
     if (dto.responsibleUserId) {
       const ok = await this.db.maybe('select 1 from users where id = $1 and active', [dto.responsibleUserId]);
       if (!ok) throw new BadRequestException('Responsável inválido');
+    }
+    if (dto.linkExpiresAt !== undefined) {
+      if (!r.token_hash) throw new BadRequestException('Gere o link antes de definir a expiração.');
+      const max = Date.now() + this.env.LINK_MAX_EXPIRATION_DAYS * 86400_000;
+      if (new Date(dto.linkExpiresAt).getTime() > max) {
+        throw new BadRequestException(`A validade do link pode ser de no máximo ${this.env.LINK_MAX_EXPIRATION_DAYS} dias.`);
+      }
     }
     await this.db.tx(async (c) => {
       const a = dto.applicant ?? {};

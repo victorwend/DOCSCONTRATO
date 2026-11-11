@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { createClient } from '@supabase/supabase-js';
@@ -21,8 +21,39 @@ export class AuthService {
 
   constructor(@Inject(ENV) private readonly env: Env, private readonly db: Db) {}
 
-  async validate(email: string, password: string): Promise<SessionUser> {
+  /** Mensagem única para bloqueio: não revela se o e-mail existe. */
+  static readonly LOCKED_MESSAGE = 'Muitas tentativas de login. Aguarde alguns minutos e tente novamente.';
+
+  /**
+   * Bloqueio temporário: LOGIN_MAX_ATTEMPTS erros por e-mail OU por IP dentro de LOGIN_WINDOW_MINUTES.
+   * Vale igual para e-mails cadastrados e não cadastrados.
+   */
+  private async assertNotLocked(email: string, ip: string | null) {
+    const win = this.env.LOGIN_WINDOW_MINUTES;
+    const row = await this.db.one<{ by_email: number; by_ip: number }>(
+      `select
+         (select count(*)::int from login_attempts a
+           where a.email = $1 and not a.success and a.created_at > now() - make_interval(mins => $3)
+             and a.created_at > coalesce((select max(created_at) from login_attempts s where s.email = $1 and s.success), '-infinity')) as by_email,
+         (select count(*)::int from login_attempts a
+           where $2::inet is not null and a.ip = $2::inet and not a.success and a.created_at > now() - make_interval(mins => $3)) as by_ip`,
+      [email, ip, win],
+    );
+    if (row.by_email >= this.env.LOGIN_MAX_ATTEMPTS || row.by_ip >= this.env.LOGIN_MAX_ATTEMPTS) {
+      throw new HttpException({ statusCode: 429, message: AuthService.LOCKED_MESSAGE }, 429);
+    }
+  }
+
+  private async recordAttempt(email: string, ip: string | null, success: boolean) {
+    await this.db.exec('insert into login_attempts (email, ip, success) values ($1, $2::inet, $3)', [email, ip, success]);
+    // limpeza: o histórico de tentativas não precisa durar mais que 1 dia
+    if (Math.random() < 0.05) await this.db.exec(`delete from login_attempts where created_at < now() - interval '1 day'`);
+  }
+
+  async validate(email: string, password: string, ip: string | null = null): Promise<SessionUser> {
     const normalized = email.trim().toLowerCase();
+    const safeIp = ip && /^[0-9a-f.:]{3,45}$/i.test(ip) ? ip : null;
+    await this.assertNotLocked(normalized, safeIp);
     const row = await this.db.maybe<SessionUser & { password_hash: string | null; active: boolean }>(
       `select u.id, u.name, u.email::text as email, u.password_hash, u.active, r.code as role, r.permissions
          from users u join roles r on r.id = u.role_id where u.email = $1`,
@@ -35,7 +66,11 @@ export class AuthService {
     } else {
       ok = await bcrypt.compare(password, row?.password_hash ?? this.dummyHash);
     }
-    if (!ok || !row || !row.active) throw new UnauthorizedException('E-mail ou senha inválidos.');
+    if (!ok || !row || !row.active) {
+      await this.recordAttempt(normalized, safeIp, false);
+      throw new UnauthorizedException('E-mail ou senha inválidos.');
+    }
+    await this.recordAttempt(normalized, safeIp, true);
 
     await this.db.exec('update users set last_login_at = now() where id = $1', [row.id]);
     return { id: row.id, name: row.name, email: row.email, role: row.role, permissions: row.permissions };
@@ -67,10 +102,12 @@ export class AuthService {
         ? await admin.updateUserById(existing.id, { password })
         : await admin.createUser({ email, password, email_confirm: true });
       if (error) throw new Error(`Supabase Auth: ${error.message}`);
+      await this.db.exec('update users set password_changed_at = now() where id = $1', [userId]);
       return;
     }
     const hash = await bcrypt.hash(password, 12);
-    await this.db.exec('update users set password_hash = $2 where id = $1', [userId, hash]);
+    // password_changed_at encerra as sessões abertas antes da troca (ver AuthGuard)
+    await this.db.exec('update users set password_hash = $2, password_changed_at = now() where id = $1', [userId, hash]);
   }
 
   sign(user: SessionUser): string {

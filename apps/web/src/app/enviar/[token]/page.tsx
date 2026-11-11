@@ -134,7 +134,7 @@ export default function PortalPage() {
           </p>
         </section>
 
-        {data.questions.length > 0 && <Questions token={token} data={data} disabled={!data.accepting} onSaved={load} />}
+        {data.questions.length > 0 && <Questions token={token} data={data} disabled={data.questionsLocked ?? !data.accepting} onSaved={load} />}
 
         {sections.map(([section, docs]) => (
           <div key={section ?? '_'} className="space-y-3">
@@ -250,7 +250,7 @@ function DocumentCard({ token, doc, accepting, maxMb, onChange }: { token: strin
   const [pendingSide, setPendingSide] = useState<'FRONT' | 'BACK' | null>(null);
 
   const ui = STATUS_UI[doc.status] ?? STATUS_UI.PENDENTE;
-  const canSend = accepting && !doc.awaitingAnswer && ['PENDENTE', 'RECEBIDO', 'REJEITADO'].includes(doc.status);
+  const canSend = accepting && !doc.awaitingAnswer && (doc.canEdit ?? true) && ['PENDENTE', 'RECEBIDO', 'REJEITADO'].includes(doc.status);
   const front = doc.files.find((f: any) => f.side === 'FRONT');
   const back = doc.files.find((f: any) => f.side === 'BACK');
   const allowPhoto = doc.accept !== 'PDF';
@@ -368,7 +368,7 @@ function DocumentCard({ token, doc, accepting, maxMb, onChange }: { token: strin
                 📎 {f.side === 'FRONT' ? 'Frente — ' : f.side === 'BACK' ? 'Verso — ' : ''}
                 {f.name} <span className="text-xs text-neutral-500">({fmtBytes(f.size)})</span>
               </span>
-              {accepting && doc.status === 'RECEBIDO' && (
+              {accepting && (doc.canEdit ?? true) && doc.status === 'RECEBIDO' && (
                 <button className="shrink-0 text-xs font-semibold text-red-700" disabled={busy} onClick={() => removeFile(f.id)}>
                   Remover
                 </button>
