@@ -10,6 +10,7 @@ const SESSION_COOKIE = 'pd_session';
 
 export const config = {
   matcher: ['/((?!login|enviar/|api/|_next/|favicon|logo-pavidez\\.png|robots\\.txt).*)'],
+  runtime: 'nodejs',
 };
 
 function b64urlToBytes(s: string): Uint8Array<ArrayBuffer> {
